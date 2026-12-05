@@ -1,0 +1,19 @@
+# macOS Finder & Spotlight files
+.DS_Store
+.AppleDouble
+.LSOverride
+.Spotlight-V100
+.Trashes
+._*
+
+# Build output & Wii U Aroma binaries
+build/
+*.elf
+*.wps
+
+# C/C++ intermediate artifacts
+*.o
+*.d
+*.a
+*.so
+*.map
