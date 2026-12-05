@@ -9,13 +9,15 @@
 #include <padscore/wpad.h>
 #include <notifications/notifications.h>
 #include <coreinit/time.h>
+#include <coreinit/title.h>
+#include <cstdio>
 #include <cstring>
 #include <cmath>
 #include <span>
 
 WUPS_PLUGIN_NAME("WiimoteToVPAD");
 WUPS_PLUGIN_DESCRIPTION("Maps synced Wii Remote + Nunchuk IR, 360 stick, MotionPlus gyro, and buttons to Wii U GamePad");
-WUPS_PLUGIN_VERSION("v1.9.1");
+WUPS_PLUGIN_VERSION("v1.9.2");
 WUPS_PLUGIN_AUTHOR("Custom");
 WUPS_PLUGIN_LICENSE("GPL");
 
@@ -33,6 +35,7 @@ static bool sDsAspect4x3 = false;
 static int32_t sIrSensitivity = 100;
 static int32_t sSmoothing = 35;
 
+static uint64_t sActiveTitleId = 0;
 static bool sPluginPaused = true;
 static bool sNotificationsReady = false;
 static bool sMplsRequested = false;
@@ -48,6 +51,52 @@ static inline float clampf(float val, float minVal, float maxVal) {
     if (val < minVal) return minVal;
     if (val > maxVal) return maxVal;
     return val;
+}
+
+static void MakeGameKey(char *outBuf, size_t outSize, uint64_t titleId, const char *baseKey) {
+    std::snprintf(outBuf, outSize, "g_%016llx_%s", static_cast<unsigned long long>(titleId), baseKey);
+}
+
+template <typename T>
+static void StoreActiveSetting(const char *baseKey, T value) {
+    if (sActiveTitleId != 0) {
+        char gameKey[64];
+        MakeGameKey(gameKey, sizeof(gameKey), sActiveTitleId, baseKey);
+        WUPSStorageAPI::Store(gameKey, value);
+    } else {
+        WUPSStorageAPI::Store(baseKey, value);
+    }
+}
+
+static void LoadProfileForTitle(uint64_t titleId) {
+    WUPSStorageAPI::GetOrStoreDefault("aimMode", sCurrentMode, static_cast<int32_t>(MODE_IR_TO_TOUCH));
+    WUPSStorageAPI::GetOrStoreDefault("alwaysTouch", sAlwaysTouch, false);
+    WUPSStorageAPI::GetOrStoreDefault("dsAspect4x3", sDsAspect4x3, false);
+    WUPSStorageAPI::GetOrStoreDefault("irSensitivity", sIrSensitivity, 100);
+    WUPSStorageAPI::GetOrStoreDefault("smoothing", sSmoothing, 35);
+
+    if (titleId == 0) {
+        return;
+    }
+
+    char keyAimMode[64];
+    char keyAlwaysTouch[64];
+    char keyDsAspect[64];
+    char keySensitivity[64];
+    char keySmoothing[64];
+
+    MakeGameKey(keyAimMode, sizeof(keyAimMode), titleId, "aimMode");
+    MakeGameKey(keyAlwaysTouch, sizeof(keyAlwaysTouch), titleId, "alwaysTouch");
+    MakeGameKey(keyDsAspect, sizeof(keyDsAspect), titleId, "dsAspect4x3");
+    MakeGameKey(keySensitivity, sizeof(keySensitivity), titleId, "irSensitivity");
+    MakeGameKey(keySmoothing, sizeof(keySmoothing), titleId, "smoothing");
+
+    WUPSStorageAPI::GetOrStoreDefault(keyAimMode, sCurrentMode, sCurrentMode);
+    WUPSStorageAPI::GetOrStoreDefault(keyAlwaysTouch, sAlwaysTouch, sAlwaysTouch);
+    WUPSStorageAPI::GetOrStoreDefault(keyDsAspect, sDsAspect4x3, sDsAspect4x3);
+    WUPSStorageAPI::GetOrStoreDefault(keySensitivity, sIrSensitivity, sIrSensitivity);
+    WUPSStorageAPI::GetOrStoreDefault(keySmoothing, sSmoothing, sSmoothing);
+    WUPSStorageAPI::SaveStorage();
 }
 
 static bool CheckHotkeyCooldown() {
@@ -83,27 +132,27 @@ static void MuteKpadInputs(KPADStatus *data, int32_t count) {
 
 static void OnAimModeChanged([[maybe_unused]] ConfigItemMultipleValues *item, uint32_t newValue) {
     sCurrentMode = static_cast<int32_t>(newValue);
-    WUPSStorageAPI::Store("aimMode", sCurrentMode);
+    StoreActiveSetting("aimMode", sCurrentMode);
 }
 
 static void OnAlwaysTouchChanged([[maybe_unused]] ConfigItemBoolean *item, bool newValue) {
     sAlwaysTouch = newValue;
-    WUPSStorageAPI::Store("alwaysTouch", sAlwaysTouch);
+    StoreActiveSetting("alwaysTouch", sAlwaysTouch);
 }
 
 static void OnDsAspectChanged([[maybe_unused]] ConfigItemBoolean *item, bool newValue) {
     sDsAspect4x3 = newValue;
-    WUPSStorageAPI::Store("dsAspect4x3", sDsAspect4x3);
+    StoreActiveSetting("dsAspect4x3", sDsAspect4x3);
 }
 
 static void OnSensitivityChanged([[maybe_unused]] ConfigItemIntegerRange *item, int32_t newValue) {
     sIrSensitivity = newValue;
-    WUPSStorageAPI::Store("irSensitivity", sIrSensitivity);
+    StoreActiveSetting("irSensitivity", sIrSensitivity);
 }
 
 static void OnSmoothingChanged([[maybe_unused]] ConfigItemIntegerRange *item, int32_t newValue) {
     sSmoothing = newValue;
-    WUPSStorageAPI::Store("smoothing", sSmoothing);
+    StoreActiveSetting("smoothing", sSmoothing);
 }
 
 static WUPSConfigAPICallbackStatus ConfigMenuOpenedCallback(WUPSConfigCategoryHandle rootHandle) {
@@ -140,11 +189,8 @@ INITIALIZE_PLUGIN() {
     WUPSConfigAPIOptionsV1 configOptions = {.name = "WiimoteToVPAD"};
     WUPSConfigAPI_Init(configOptions, ConfigMenuOpenedCallback, ConfigMenuClosedCallback);
 
-    WUPSStorageAPI::GetOrStoreDefault("aimMode", sCurrentMode, static_cast<int32_t>(MODE_IR_TO_TOUCH));
-    WUPSStorageAPI::GetOrStoreDefault("alwaysTouch", sAlwaysTouch, false);
-    WUPSStorageAPI::GetOrStoreDefault("dsAspect4x3", sDsAspect4x3, false);
-    WUPSStorageAPI::GetOrStoreDefault("irSensitivity", sIrSensitivity, 100);
-    WUPSStorageAPI::GetOrStoreDefault("smoothing", sSmoothing, 35);
+    sActiveTitleId = 0;
+    LoadProfileForTitle(0);
     WUPSStorageAPI::SaveStorage();
 }
 
@@ -160,9 +206,16 @@ ON_APPLICATION_START() {
     WPADEnableURCC(1);
     sMplsRequested = false;
     sHasCachedKpad = false;
+    sPluginPaused = true;
+    sPrevHold = 0;
+
+    sActiveTitleId = OSGetTitleID();
+    LoadProfileForTitle(sActiveTitleId);
 }
 
 ON_APPLICATION_ENDS() {
+    WUPSStorageAPI::SaveStorage();
+    sActiveTitleId = 0;
     sPluginPaused = true;
     sMplsRequested = false;
     sHasCachedKpad = false;
@@ -245,17 +298,17 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_RIGHT) && CheckHotkeyCooldown()) {
         sCurrentMode = (sCurrentMode == MODE_IR_TO_TOUCH) ? MODE_IR_TO_GYRO : MODE_IR_TO_TOUCH;
         ShowToast(sCurrentMode == MODE_IR_TO_GYRO ? "WiimoteToVPAD: Gyro / IR Mode" : "WiimoteToVPAD: IR-to-Touch Mode");
-        WUPSStorageAPI::Store("aimMode", sCurrentMode);
+        StoreActiveSetting("aimMode", sCurrentMode);
     }
     if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_DOWN) && CheckHotkeyCooldown()) {
         sAlwaysTouch = !sAlwaysTouch;
         ShowToast(sAlwaysTouch ? "WiimoteToVPAD: Always-Touch ON" : "WiimoteToVPAD: Hold B to Touch");
-        WUPSStorageAPI::Store("alwaysTouch", sAlwaysTouch);
+        StoreActiveSetting("alwaysTouch", sAlwaysTouch);
     }
     if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_LEFT) && CheckHotkeyCooldown()) {
         sDsAspect4x3 = !sDsAspect4x3;
         ShowToast(sDsAspect4x3 ? "WiimoteToVPAD: 4:3 DS Touch Bounds" : "WiimoteToVPAD: 16:9 Fullscreen Touch");
-        WUPSStorageAPI::Store("dsAspect4x3", sDsAspect4x3);
+        StoreActiveSetting("dsAspect4x3", sDsAspect4x3);
     }
 
     uint32_t mappedButtons = 0;
@@ -311,7 +364,7 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
             vpad.tpFiltered2 = vpad.tpNormal;
         } else {
             vpad.tpNormal.touched = 0;
-            vpad.tpNormal.validity = VPAD_INVALID;
+            vpad.tpNormal.validity = 0;
             vpad.tpFiltered1 = vpad.tpNormal;
             vpad.tpFiltered2 = vpad.tpNormal;
         }
