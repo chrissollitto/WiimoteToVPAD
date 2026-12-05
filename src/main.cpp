@@ -1,6 +1,7 @@
 #include <wups.h>
 #include <wups/config.h>
 #include <wups/storage.h>
+#include <wups/config/WUPSConfigItem.h>
 #include <wups/config/WUPSConfigItemBoolean.h>
 #include <wups/config/WUPSConfigItemIntegerRange.h>
 #include <wups/config/WUPSConfigItemMultipleValues.h>
@@ -13,11 +14,12 @@
 #include <cstdio>
 #include <cstring>
 #include <cmath>
+#include <string>
 #include <span>
 
 WUPS_PLUGIN_NAME("WiimoteToVPAD");
-WUPS_PLUGIN_DESCRIPTION("Maps synced Wii Remote + Nunchuk IR, 360 stick, MotionPlus gyro, and buttons to Wii U GamePad");
-WUPS_PLUGIN_VERSION("v1.9.2");
+WUPS_PLUGIN_DESCRIPTION("Maps synced Wii Remote + Nunchuk IR, 360 stick, MotionPlus gyro, and configurable buttons to Wii U GamePad");
+WUPS_PLUGIN_VERSION("v2.0.0");
 WUPS_PLUGIN_AUTHOR("Custom");
 WUPS_PLUGIN_LICENSE("GPL");
 
@@ -29,6 +31,75 @@ enum AimMode {
     MODE_IR_TO_GYRO  = 1
 };
 
+enum WiimoteInputId : int32_t {
+    INPUT_NONE          = 0,
+    INPUT_WIIMOTE_A     = 1,
+    INPUT_WIIMOTE_B     = 2,
+    INPUT_WIIMOTE_1     = 3,
+    INPUT_WIIMOTE_2     = 4,
+    INPUT_WIIMOTE_PLUS  = 5,
+    INPUT_WIIMOTE_MINUS = 6,
+    INPUT_WIIMOTE_UP    = 7,
+    INPUT_WIIMOTE_DOWN  = 8,
+    INPUT_WIIMOTE_LEFT  = 9,
+    INPUT_WIIMOTE_RIGHT = 10,
+    INPUT_NUNCHUK_Z     = 11,
+    INPUT_NUNCHUK_C     = 12
+};
+
+enum VpadTargetIndex : size_t {
+    TARGET_A = 0,
+    TARGET_B,
+    TARGET_X,
+    TARGET_Y,
+    TARGET_L,
+    TARGET_R,
+    TARGET_ZL,
+    TARGET_ZR,
+    TARGET_L3,
+    TARGET_R3,
+    TARGET_PLUS,
+    TARGET_MINUS,
+    TARGET_COUNT
+};
+
+struct VpadTargetDef {
+    const char *key;
+    const char *label;
+    uint32_t vpadMask;
+    int32_t defaultInput;
+};
+
+static constexpr VpadTargetDef kTargetDefs[TARGET_COUNT] = {
+    {"btn_A",     "GamePad A",     VPAD_BUTTON_A,       INPUT_WIIMOTE_A},
+    {"btn_B",     "GamePad B",     VPAD_BUTTON_B,       INPUT_WIIMOTE_PLUS},
+    {"btn_X",     "GamePad X",     VPAD_BUTTON_X,       INPUT_NONE},
+    {"btn_Y",     "GamePad Y",     VPAD_BUTTON_Y,       INPUT_WIIMOTE_MINUS},
+    {"btn_L",     "GamePad L",     VPAD_BUTTON_L,       INPUT_NUNCHUK_C},
+    {"btn_R",     "GamePad R",     VPAD_BUTTON_R,       INPUT_NONE},
+    {"btn_ZL",    "GamePad ZL",    VPAD_BUTTON_ZL,      INPUT_NUNCHUK_Z},
+    {"btn_ZR",    "GamePad ZR",    VPAD_BUTTON_ZR,      INPUT_WIIMOTE_B},
+    {"btn_L3",    "GamePad L3",    VPAD_BUTTON_STICK_L, INPUT_NONE},
+    {"btn_R3",    "GamePad R3",    VPAD_BUTTON_STICK_R, INPUT_NONE},
+    {"btn_PLUS",  "GamePad +",     VPAD_BUTTON_PLUS,    INPUT_WIIMOTE_1},
+    {"btn_MINUS", "GamePad -",     VPAD_BUTTON_MINUS,   INPUT_WIIMOTE_2}
+};
+
+static int32_t sButtonMappings[TARGET_COUNT] = {
+    INPUT_WIIMOTE_A,
+    INPUT_WIIMOTE_PLUS,
+    INPUT_NONE,
+    INPUT_WIIMOTE_MINUS,
+    INPUT_NUNCHUK_C,
+    INPUT_NONE,
+    INPUT_NUNCHUK_Z,
+    INPUT_WIIMOTE_B,
+    INPUT_NONE,
+    INPUT_NONE,
+    INPUT_WIIMOTE_1,
+    INPUT_WIIMOTE_2
+};
+
 static int32_t sCurrentMode = MODE_IR_TO_TOUCH;
 static bool sAlwaysTouch = false;
 static bool sDsAspect4x3 = false;
@@ -37,6 +108,7 @@ static int32_t sSmoothing = 35;
 
 static uint64_t sActiveTitleId = 0;
 static bool sPluginPaused = true;
+static bool sConfigMenuOpen = false;
 static bool sNotificationsReady = false;
 static bool sMplsRequested = false;
 static uint32_t sPrevHold = 0;
@@ -51,6 +123,78 @@ static inline float clampf(float val, float minVal, float maxVal) {
     if (val < minVal) return minVal;
     if (val > maxVal) return maxVal;
     return val;
+}
+
+static const char *GetWiimoteInputName(int32_t inputId) {
+    switch (inputId) {
+        case INPUT_WIIMOTE_A:     return "Wiimote A";
+        case INPUT_WIIMOTE_B:     return "Wiimote B";
+        case INPUT_WIIMOTE_1:     return "Wiimote 1";
+        case INPUT_WIIMOTE_2:     return "Wiimote 2";
+        case INPUT_WIIMOTE_PLUS:  return "Wiimote +";
+        case INPUT_WIIMOTE_MINUS: return "Wiimote -";
+        case INPUT_WIIMOTE_UP:    return "Wiimote D-Pad Up";
+        case INPUT_WIIMOTE_DOWN:  return "Wiimote D-Pad Down";
+        case INPUT_WIIMOTE_LEFT:  return "Wiimote D-Pad Left";
+        case INPUT_WIIMOTE_RIGHT: return "Wiimote D-Pad Right";
+        case INPUT_NUNCHUK_Z:     return "Nunchuk Z";
+        case INPUT_NUNCHUK_C:     return "Nunchuk C";
+        case INPUT_NONE:
+        default:                  return "None (Unmapped)";
+    }
+}
+
+static bool IsWiimoteInputPressed(int32_t inputId, const KPADStatus &kpad) {
+    uint32_t wHold = kpad.hold;
+    bool hasNunchuk = (kpad.extensionType == WPAD_EXT_NUNCHUK || kpad.extensionType == WPAD_EXT_MPLUS_NUNCHUK);
+    uint32_t nHold = hasNunchuk ? kpad.nunchuk.hold : 0;
+
+    switch (inputId) {
+        case INPUT_WIIMOTE_A:     return (wHold & WPAD_BUTTON_A) != 0;
+        case INPUT_WIIMOTE_B:     return (wHold & WPAD_BUTTON_B) != 0;
+        case INPUT_WIIMOTE_1:     return (wHold & WPAD_BUTTON_1) != 0;
+        case INPUT_WIIMOTE_2:     return (wHold & WPAD_BUTTON_2) != 0;
+        case INPUT_WIIMOTE_PLUS:  return (wHold & WPAD_BUTTON_PLUS) != 0;
+        case INPUT_WIIMOTE_MINUS: return (wHold & WPAD_BUTTON_MINUS) != 0;
+        case INPUT_WIIMOTE_UP:    return (wHold & WPAD_BUTTON_UP) != 0;
+        case INPUT_WIIMOTE_DOWN:  return (wHold & WPAD_BUTTON_DOWN) != 0;
+        case INPUT_WIIMOTE_LEFT:  return (wHold & WPAD_BUTTON_LEFT) != 0;
+        case INPUT_WIIMOTE_RIGHT: return (wHold & WPAD_BUTTON_RIGHT) != 0;
+        case INPUT_NUNCHUK_Z:     return (nHold & WPAD_NUNCHUK_BUTTON_Z) != 0;
+        case INPUT_NUNCHUK_C:     return (nHold & WPAD_NUNCHUK_BUTTON_C) != 0;
+        case INPUT_NONE:
+        default:                  return false;
+    }
+}
+
+static int32_t DetectSingleWiimotePress(const KPADStatus &kpad) {
+    uint32_t wHold = kpad.hold;
+    bool hasNunchuk = (kpad.extensionType == WPAD_EXT_NUNCHUK || kpad.extensionType == WPAD_EXT_MPLUS_NUNCHUK);
+    uint32_t nHold = hasNunchuk ? kpad.nunchuk.hold : 0;
+
+    int32_t detected = INPUT_NONE;
+    int count = 0;
+
+    auto record = [&](int32_t id) {
+        detected = id;
+        count++;
+    };
+
+    if (wHold & WPAD_BUTTON_A)     record(INPUT_WIIMOTE_A);
+    if (wHold & WPAD_BUTTON_B)     record(INPUT_WIIMOTE_B);
+    if (wHold & WPAD_BUTTON_1)     record(INPUT_WIIMOTE_1);
+    if (wHold & WPAD_BUTTON_2)     record(INPUT_WIIMOTE_2);
+    if (wHold & WPAD_BUTTON_PLUS)  record(INPUT_WIIMOTE_PLUS);
+    if (wHold & WPAD_BUTTON_MINUS) record(INPUT_WIIMOTE_MINUS);
+    if (wHold & WPAD_BUTTON_UP)    record(INPUT_WIIMOTE_UP);
+    if (wHold & WPAD_BUTTON_DOWN)  record(INPUT_WIIMOTE_DOWN);
+    if (wHold & WPAD_BUTTON_LEFT)  record(INPUT_WIIMOTE_LEFT);
+    if (wHold & WPAD_BUTTON_RIGHT) record(INPUT_WIIMOTE_RIGHT);
+    if (nHold & WPAD_NUNCHUK_BUTTON_Z) record(INPUT_NUNCHUK_Z);
+    if (nHold & WPAD_NUNCHUK_BUTTON_C) record(INPUT_NUNCHUK_C);
+
+    // Accept strictly a single button press; reject multi-button combinations
+    return (count == 1) ? detected : INPUT_NONE;
 }
 
 static void MakeGameKey(char *outBuf, size_t outSize, uint64_t titleId, const char *baseKey) {
@@ -75,27 +219,35 @@ static void LoadProfileForTitle(uint64_t titleId) {
     WUPSStorageAPI::GetOrStoreDefault("irSensitivity", sIrSensitivity, 100);
     WUPSStorageAPI::GetOrStoreDefault("smoothing", sSmoothing, 35);
 
+    for (size_t i = 0; i < TARGET_COUNT; i++) {
+        WUPSStorageAPI::GetOrStoreDefault(kTargetDefs[i].key, sButtonMappings[i], kTargetDefs[i].defaultInput);
+    }
+
     if (titleId == 0) {
         return;
     }
 
-    char keyAimMode[64];
-    char keyAlwaysTouch[64];
-    char keyDsAspect[64];
-    char keySensitivity[64];
-    char keySmoothing[64];
+    char keyBuf[64];
+    MakeGameKey(keyBuf, sizeof(keyBuf), titleId, "aimMode");
+    WUPSStorageAPI::GetOrStoreDefault(keyBuf, sCurrentMode, sCurrentMode);
 
-    MakeGameKey(keyAimMode, sizeof(keyAimMode), titleId, "aimMode");
-    MakeGameKey(keyAlwaysTouch, sizeof(keyAlwaysTouch), titleId, "alwaysTouch");
-    MakeGameKey(keyDsAspect, sizeof(keyDsAspect), titleId, "dsAspect4x3");
-    MakeGameKey(keySensitivity, sizeof(keySensitivity), titleId, "irSensitivity");
-    MakeGameKey(keySmoothing, sizeof(keySmoothing), titleId, "smoothing");
+    MakeGameKey(keyBuf, sizeof(keyBuf), titleId, "alwaysTouch");
+    WUPSStorageAPI::GetOrStoreDefault(keyBuf, sAlwaysTouch, sAlwaysTouch);
 
-    WUPSStorageAPI::GetOrStoreDefault(keyAimMode, sCurrentMode, sCurrentMode);
-    WUPSStorageAPI::GetOrStoreDefault(keyAlwaysTouch, sAlwaysTouch, sAlwaysTouch);
-    WUPSStorageAPI::GetOrStoreDefault(keyDsAspect, sDsAspect4x3, sDsAspect4x3);
-    WUPSStorageAPI::GetOrStoreDefault(keySensitivity, sIrSensitivity, sIrSensitivity);
-    WUPSStorageAPI::GetOrStoreDefault(keySmoothing, sSmoothing, sSmoothing);
+    MakeGameKey(keyBuf, sizeof(keyBuf), titleId, "dsAspect4x3");
+    WUPSStorageAPI::GetOrStoreDefault(keyBuf, sDsAspect4x3, sDsAspect4x3);
+
+    MakeGameKey(keyBuf, sizeof(keyBuf), titleId, "irSensitivity");
+    WUPSStorageAPI::GetOrStoreDefault(keyBuf, sIrSensitivity, sIrSensitivity);
+
+    MakeGameKey(keyBuf, sizeof(keyBuf), titleId, "smoothing");
+    WUPSStorageAPI::GetOrStoreDefault(keyBuf, sSmoothing, sSmoothing);
+
+    for (size_t i = 0; i < TARGET_COUNT; i++) {
+        MakeGameKey(keyBuf, sizeof(keyBuf), titleId, kTargetDefs[i].key);
+        WUPSStorageAPI::GetOrStoreDefault(keyBuf, sButtonMappings[i], sButtonMappings[i]);
+    }
+
     WUPSStorageAPI::SaveStorage();
 }
 
@@ -130,6 +282,272 @@ static void MuteKpadInputs(KPADStatus *data, int32_t count) {
     }
 }
 
+static void ResetCurrentGameToGlobalDefaults() {
+    // Load true global defaults (titleId == 0) first so per-game overrides are replaced rather than re-saved
+    LoadProfileForTitle(0);
+
+    if (sActiveTitleId != 0) {
+        StoreActiveSetting("aimMode", sCurrentMode);
+        StoreActiveSetting("alwaysTouch", sAlwaysTouch);
+        StoreActiveSetting("dsAspect4x3", sDsAspect4x3);
+        StoreActiveSetting("irSensitivity", sIrSensitivity);
+        StoreActiveSetting("smoothing", sSmoothing);
+
+        for (size_t i = 0; i < TARGET_COUNT; i++) {
+            StoreActiveSetting(kTargetDefs[i].key, sButtonMappings[i]);
+        }
+    }
+
+    WUPSStorageAPI::SaveStorage();
+    ShowToast(sActiveTitleId != 0
+                  ? "WiimoteToVPAD: Reset game to global defaults"
+                  : "WiimoteToVPAD: Reloaded global defaults");
+}
+
+class OwnedConfigItem : public WUPSConfigItem {
+public:
+    explicit OwnedConfigItem(WUPSConfigItemHandle handle) : WUPSConfigItem(handle) {}
+};
+
+class ConfigItemWiimoteBind : public WUPSConfigItem {
+public:
+    explicit ConfigItemWiimoteBind(WUPSConfigItemHandle handle, size_t targetIdx)
+        : WUPSConfigItem(handle),
+          mTargetIdx(targetIdx),
+          mCapturing(false),
+          mWaitRelease(false) {
+        refreshDisplay();
+    }
+
+    static WUPSConfigAPICallbackStatus Create(size_t targetIdx, WUPSConfigItemHandle *outHandle) {
+        if (outHandle == nullptr || targetIdx >= TARGET_COUNT) {
+            return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+        }
+
+        auto *self = new ConfigItemWiimoteBind(WUPSConfigItemHandle{}, targetIdx);
+
+        WUPSConfigAPIItemCallbacksV2 callbacks{};
+        callbacks.getCurrentValueDisplay = &ConfigItemWiimoteBind::GetCurrentValueDisplayCB;
+        callbacks.getCurrentValueSelectedDisplay = &ConfigItemWiimoteBind::GetCurrentValueSelectedDisplayCB;
+        callbacks.onSelected = &ConfigItemWiimoteBind::OnSelectedCB;
+        callbacks.restoreDefault = &ConfigItemWiimoteBind::RestoreDefaultCB;
+        callbacks.isMovementAllowed = &ConfigItemWiimoteBind::IsMovementAllowedCB;
+        callbacks.onInput = &ConfigItemWiimoteBind::OnInputCB;
+        callbacks.onInputEx = nullptr;
+        callbacks.onDelete = &ConfigItemWiimoteBind::OnDeleteCB;
+
+        WUPSConfigAPIItemOptionsV2 options{};
+        options.displayName = kTargetDefs[targetIdx].label;
+        options.context = self;
+        options.callbacks = callbacks;
+
+        WUPSConfigItemHandle handle{};
+        WUPSConfigAPIStatus status = WUPSConfigAPI_Item_Create(options, &handle);
+        if (status != WUPSCONFIG_API_RESULT_SUCCESS || handle.handle == nullptr) {
+            delete self;
+            return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+        }
+
+        *outHandle = handle;
+        return WUPSCONFIG_API_CALLBACK_RESULT_SUCCESS;
+    }
+
+    void refreshDisplay() {
+        if (mCapturing) {
+            mDisplayText = "[Press Wiimote/Nunchuk btn | X: Clear | B: Cancel]";
+        } else {
+            mDisplayText = GetWiimoteInputName(sButtonMappings[mTargetIdx]);
+        }
+    }
+
+    int32_t getCurrentValueDisplay(char *out_buf, int32_t out_size) const {
+        if (out_buf == nullptr || out_size <= 0) return 0;
+        std::snprintf(out_buf, static_cast<size_t>(out_size), "%s", mDisplayText.c_str());
+        return 0;
+    }
+
+    int32_t getCurrentValueSelectedDisplay(char *out_buf, int32_t out_size) const {
+        if (out_buf == nullptr || out_size <= 0) return 0;
+        if (mCapturing) {
+            std::snprintf(out_buf, static_cast<size_t>(out_size), "%s", mDisplayText.c_str());
+        } else {
+            std::snprintf(out_buf, static_cast<size_t>(out_size), "< %s > (A: Bind | X: Clear)", mDisplayText.c_str());
+        }
+        return 0;
+    }
+
+    void onSelected(bool isSelected) {
+        if (!isSelected) {
+            mCapturing = false;
+            mWaitRelease = false;
+            refreshDisplay();
+        }
+    }
+
+    void onInput(WUPSConfigSimplePadData input);
+
+    bool isMovementAllowed() const {
+        return !mCapturing;
+    }
+
+    void restoreDefault() {
+        sButtonMappings[mTargetIdx] = kTargetDefs[mTargetIdx].defaultInput;
+        StoreActiveSetting(kTargetDefs[mTargetIdx].key, sButtonMappings[mTargetIdx]);
+        mCapturing = false;
+        mWaitRelease = false;
+        refreshDisplay();
+    }
+
+private:
+    static ConfigItemWiimoteBind *FromContext(void *context) {
+        return static_cast<ConfigItemWiimoteBind *>(context);
+    }
+
+    static int32_t GetCurrentValueDisplayCB(void *context, char *out_buf, int32_t out_size) {
+        auto *self = FromContext(context);
+        return self ? self->getCurrentValueDisplay(out_buf, out_size) : 0;
+    }
+
+    static int32_t GetCurrentValueSelectedDisplayCB(void *context, char *out_buf, int32_t out_size) {
+        auto *self = FromContext(context);
+        return self ? self->getCurrentValueSelectedDisplay(out_buf, out_size) : 0;
+    }
+
+    static void OnSelectedCB(void *context, bool isSelected) {
+        if (auto *self = FromContext(context)) {
+            self->onSelected(isSelected);
+        }
+    }
+
+    static void RestoreDefaultCB(void *context) {
+        if (auto *self = FromContext(context)) {
+            self->restoreDefault();
+        }
+    }
+
+    static bool IsMovementAllowedCB(void *context) {
+        auto *self = FromContext(context);
+        return self ? self->isMovementAllowed() : true;
+    }
+
+    static void OnInputCB(void *context, WUPSConfigSimplePadData input) {
+        if (auto *self = FromContext(context)) {
+            self->onInput(input);
+        }
+    }
+
+    static void OnDeleteCB(void *context) {
+        delete FromContext(context);
+    }
+
+    size_t mTargetIdx;
+    bool mCapturing;
+    bool mWaitRelease;
+    std::string mDisplayText;
+};
+
+class ConfigItemResetGame : public WUPSConfigItem {
+public:
+    explicit ConfigItemResetGame(WUPSConfigItemHandle handle)
+        : WUPSConfigItem(handle),
+          mStatusText("Press A to reset"),
+          mWaitReleaseA(false) {}
+
+    static WUPSConfigAPICallbackStatus Create(WUPSConfigItemHandle *outHandle) {
+        if (outHandle == nullptr) {
+            return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+        }
+
+        auto *self = new ConfigItemResetGame(WUPSConfigItemHandle{});
+
+        WUPSConfigAPIItemCallbacksV2 callbacks{};
+        callbacks.getCurrentValueDisplay = &ConfigItemResetGame::GetCurrentValueDisplayCB;
+        callbacks.getCurrentValueSelectedDisplay = &ConfigItemResetGame::GetCurrentValueSelectedDisplayCB;
+        callbacks.onSelected = &ConfigItemResetGame::OnSelectedCB;
+        callbacks.restoreDefault = nullptr;
+        callbacks.isMovementAllowed = nullptr;
+        callbacks.onInput = &ConfigItemResetGame::OnInputCB;
+        callbacks.onInputEx = nullptr;
+        callbacks.onDelete = &ConfigItemResetGame::OnDeleteCB;
+
+        WUPSConfigAPIItemOptionsV2 options{};
+        options.displayName = "Reset Game to Global Defaults";
+        options.context = self;
+        options.callbacks = callbacks;
+
+        WUPSConfigItemHandle handle{};
+        WUPSConfigAPIStatus status = WUPSConfigAPI_Item_Create(options, &handle);
+        if (status != WUPSCONFIG_API_RESULT_SUCCESS || handle.handle == nullptr) {
+            delete self;
+            return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+        }
+
+        *outHandle = handle;
+        return WUPSCONFIG_API_CALLBACK_RESULT_SUCCESS;
+    }
+
+    int32_t getCurrentValueDisplay(char *out_buf, int32_t out_size) const {
+        if (out_buf == nullptr || out_size <= 0) return 0;
+        std::snprintf(out_buf, static_cast<size_t>(out_size), "%s", mStatusText.c_str());
+        return 0;
+    }
+
+    int32_t getCurrentValueSelectedDisplay(char *out_buf, int32_t out_size) const {
+        if (out_buf == nullptr || out_size <= 0) return 0;
+        std::snprintf(out_buf, static_cast<size_t>(out_size), "< %s >", mStatusText.c_str());
+        return 0;
+    }
+
+    void onSelected(bool isSelected) {
+        if (!isSelected) {
+            mWaitReleaseA = false;
+        }
+    }
+
+    void onInput(WUPSConfigSimplePadData input) {
+        bool aHeld = (input.buttons_d & WUPS_CONFIG_BUTTON_A) != 0;
+        if (!aHeld) {
+            mWaitReleaseA = false;
+            return;
+        }
+        if (!mWaitReleaseA) {
+            mWaitReleaseA = true;
+            ResetCurrentGameToGlobalDefaults();
+            mStatusText = "Reset applied";
+        }
+    }
+
+private:
+    static int32_t GetCurrentValueDisplayCB(void *context, char *out_buf, int32_t out_size) {
+        auto *self = static_cast<ConfigItemResetGame *>(context);
+        return self ? self->getCurrentValueDisplay(out_buf, out_size) : 0;
+    }
+
+    static int32_t GetCurrentValueSelectedDisplayCB(void *context, char *out_buf, int32_t out_size) {
+        auto *self = static_cast<ConfigItemResetGame *>(context);
+        return self ? self->getCurrentValueSelectedDisplay(out_buf, out_size) : 0;
+    }
+
+    static void OnSelectedCB(void *context, bool isSelected) {
+        if (auto *self = static_cast<ConfigItemResetGame *>(context)) {
+            self->onSelected(isSelected);
+        }
+    }
+
+    static void OnInputCB(void *context, WUPSConfigSimplePadData input) {
+        if (auto *self = static_cast<ConfigItemResetGame *>(context)) {
+            self->onInput(input);
+        }
+    }
+
+    static void OnDeleteCB(void *context) {
+        delete static_cast<ConfigItemResetGame *>(context);
+    }
+
+    std::string mStatusText;
+    bool mWaitReleaseA;
+};
+
 static void OnAimModeChanged([[maybe_unused]] ConfigItemMultipleValues *item, uint32_t newValue) {
     sCurrentMode = static_cast<int32_t>(newValue);
     StoreActiveSetting("aimMode", sCurrentMode);
@@ -156,6 +574,7 @@ static void OnSmoothingChanged([[maybe_unused]] ConfigItemIntegerRange *item, in
 }
 
 static WUPSConfigAPICallbackStatus ConfigMenuOpenedCallback(WUPSConfigCategoryHandle rootHandle) {
+    sConfigMenuOpen = true;
     WUPSConfigCategory root = WUPSConfigCategory(rootHandle);
 
     static constexpr WUPSConfigItemMultipleValues::ValuePair aimModes[] = {
@@ -163,21 +582,70 @@ static WUPSConfigAPICallbackStatus ConfigMenuOpenedCallback(WUPSConfigCategoryHa
         {MODE_IR_TO_GYRO,  "Gyro / IR (Star Fox Zero)"}
     };
 
-    root.add(WUPSConfigItemMultipleValues::CreateFromValue(
+    auto aimModeItem = WUPSConfigItemMultipleValues::CreateFromValue(
         "aimMode", "Aiming Mode",
         static_cast<int32_t>(MODE_IR_TO_TOUCH), sCurrentMode,
         std::span<const WUPSConfigItemMultipleValues::ValuePair>(aimModes, 2),
-        &OnAimModeChanged));
+        &OnAimModeChanged);
+    if (aimModeItem.getHandle().handle == nullptr) {
+        return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+    }
+    root.add(std::move(aimModeItem));
 
-    root.add(WUPSConfigItemBoolean::Create("alwaysTouch", "Always-Touch (No Hold B)", false, sAlwaysTouch, &OnAlwaysTouchChanged));
-    root.add(WUPSConfigItemBoolean::Create("dsAspect4x3", "4:3 DS Screen Bounds", false, sDsAspect4x3, &OnDsAspectChanged));
-    root.add(WUPSConfigItemIntegerRange::Create("irSensitivity", "IR / Gyro Sensitivity (%)", 100, sIrSensitivity, 50, 200, &OnSensitivityChanged));
-    root.add(WUPSConfigItemIntegerRange::Create("smoothing", "Pointer Smoothing (%)", 35, sSmoothing, 0, 85, &OnSmoothingChanged));
+    auto alwaysTouchItem = WUPSConfigItemBoolean::Create(
+        "alwaysTouch", "Always-Touch (No Hold B)", false, sAlwaysTouch, &OnAlwaysTouchChanged);
+    if (alwaysTouchItem.getHandle().handle == nullptr) {
+        return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+    }
+    root.add(std::move(alwaysTouchItem));
+
+    auto dsAspectItem = WUPSConfigItemBoolean::Create(
+        "dsAspect4x3", "4:3 DS Screen Bounds", false, sDsAspect4x3, &OnDsAspectChanged);
+    if (dsAspectItem.getHandle().handle == nullptr) {
+        return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+    }
+    root.add(std::move(dsAspectItem));
+
+    auto sensitivityItem = WUPSConfigItemIntegerRange::Create(
+        "irSensitivity", "IR / Gyro Sensitivity (%)", 100, sIrSensitivity, 50, 200, &OnSensitivityChanged);
+    if (sensitivityItem.getHandle().handle == nullptr) {
+        return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+    }
+    root.add(std::move(sensitivityItem));
+
+    auto smoothingItem = WUPSConfigItemIntegerRange::Create(
+        "smoothing", "Pointer Smoothing (%)", 35, sSmoothing, 0, 85, &OnSmoothingChanged);
+    if (smoothingItem.getHandle().handle == nullptr) {
+        return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+    }
+    root.add(std::move(smoothingItem));
+
+    WUPSConfigCategory buttonsCat = WUPSConfigCategory::Create("Button Mapping");
+    if (buttonsCat.getHandle().handle == nullptr) {
+        return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+    }
+
+    for (size_t i = 0; i < TARGET_COUNT; i++) {
+        WUPSConfigItemHandle bindHandle{};
+        if (ConfigItemWiimoteBind::Create(i, &bindHandle) != WUPSCONFIG_API_CALLBACK_RESULT_SUCCESS) {
+            return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+        }
+        buttonsCat.add(OwnedConfigItem(bindHandle));
+    }
+
+    root.add(std::move(buttonsCat));
+
+    WUPSConfigItemHandle resetHandle{};
+    if (ConfigItemResetGame::Create(&resetHandle) != WUPSCONFIG_API_CALLBACK_RESULT_SUCCESS || resetHandle.handle == nullptr) {
+        return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+    }
+    root.add(OwnedConfigItem(resetHandle));
 
     return WUPSCONFIG_API_CALLBACK_RESULT_SUCCESS;
 }
 
 static void ConfigMenuClosedCallback() {
+    sConfigMenuOpen = false;
     WUPSStorageAPI::SaveStorage();
 }
 
@@ -217,6 +685,7 @@ ON_APPLICATION_ENDS() {
     WUPSStorageAPI::SaveStorage();
     sActiveTitleId = 0;
     sPluginPaused = true;
+    sConfigMenuOpen = false;
     sMplsRequested = false;
     sHasCachedKpad = false;
     sPrevHold = 0;
@@ -227,7 +696,7 @@ DECL_FUNCTION(int32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t siz
     if (chan == WPAD_CHAN_0 && res > 0 && data != nullptr) {
         sCachedKpad = data[0];
         sHasCachedKpad = true;
-        if (!sPluginPaused) MuteKpadInputs(data, res);
+        if (!sPluginPaused && !sConfigMenuOpen) MuteKpadInputs(data, res);
     }
     return res;
 }
@@ -237,9 +706,70 @@ DECL_FUNCTION(int32_t, KPADRead, KPADChan chan, KPADStatus *data, uint32_t size)
     if (chan == WPAD_CHAN_0 && res > 0 && data != nullptr) {
         sCachedKpad = data[0];
         sHasCachedKpad = true;
-        if (!sPluginPaused) MuteKpadInputs(data, res);
+        if (!sPluginPaused && !sConfigMenuOpen) MuteKpadInputs(data, res);
     }
     return res;
+}
+
+void ConfigItemWiimoteBind::onInput(WUPSConfigSimplePadData input) {
+    if (!mCapturing) {
+        if (input.buttons_d & WUPS_CONFIG_BUTTON_A) {
+            mCapturing = true;
+            mWaitRelease = true;
+            refreshDisplay();
+        } else if (input.buttons_d & WUPS_CONFIG_BUTTON_X) {
+            sButtonMappings[mTargetIdx] = INPUT_NONE;
+            StoreActiveSetting(kTargetDefs[mTargetIdx].key, sButtonMappings[mTargetIdx]);
+            refreshDisplay();
+        }
+        return;
+    }
+
+    if (input.buttons_d & WUPS_CONFIG_BUTTON_B) {
+        mCapturing = false;
+        mWaitRelease = false;
+        refreshDisplay();
+        return;
+    }
+
+    if (input.buttons_d & WUPS_CONFIG_BUTTON_X) {
+        sButtonMappings[mTargetIdx] = INPUT_NONE;
+        StoreActiveSetting(kTargetDefs[mTargetIdx].key, sButtonMappings[mTargetIdx]);
+        mCapturing = false;
+        mWaitRelease = false;
+        refreshDisplay();
+        return;
+    }
+
+    KPADStatus kpad = {};
+    KPADError kpadErr = KPAD_ERROR_OK;
+    int32_t readCount = real_KPADReadEx(WPAD_CHAN_0, &kpad, 1, &kpadErr);
+    if (readCount <= 0 || kpadErr != KPAD_ERROR_OK) {
+        if (sHasCachedKpad) {
+            kpad = sCachedKpad;
+        } else {
+            return;
+        }
+    }
+
+    bool anyHeld = (kpad.hold != 0) ||
+                   ((kpad.extensionType == WPAD_EXT_NUNCHUK || kpad.extensionType == WPAD_EXT_MPLUS_NUNCHUK) && kpad.nunchuk.hold != 0);
+
+    if (mWaitRelease) {
+        if (!anyHeld) {
+            mWaitRelease = false;
+        }
+        return;
+    }
+
+    int32_t pressed = DetectSingleWiimotePress(kpad);
+    if (pressed != INPUT_NONE) {
+        sButtonMappings[mTargetIdx] = pressed;
+        StoreActiveSetting(kTargetDefs[mTargetIdx].key, sButtonMappings[mTargetIdx]);
+        mCapturing = false;
+        mWaitRelease = false;
+        refreshDisplay();
+    }
 }
 
 DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t count, VPADReadError *outError) {
@@ -285,7 +815,7 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         ShowToast(sPluginPaused ? "WiimoteToVPAD: PAUSED (Native Wiimote)" : "WiimoteToVPAD: ACTIVE (GamePad Mode)");
         return result;
     }
-    if (sPluginPaused) return result;
+    if (sPluginPaused || sConfigMenuOpen) return result;
 
     if (result <= 0) {
         std::memset(&buffers[0], 0, sizeof(VPADStatus));
@@ -295,39 +825,49 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
 
     VPADStatus &vpad = buffers[0];
 
+    // Suppress Wiimote 2 and the triggered D-Pad direction on the frame a 2 + D-Pad hotkey fires
+    uint32_t suppressedButtons = 0;
+
     if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_RIGHT) && CheckHotkeyCooldown()) {
         sCurrentMode = (sCurrentMode == MODE_IR_TO_TOUCH) ? MODE_IR_TO_GYRO : MODE_IR_TO_TOUCH;
         ShowToast(sCurrentMode == MODE_IR_TO_GYRO ? "WiimoteToVPAD: Gyro / IR Mode" : "WiimoteToVPAD: IR-to-Touch Mode");
         StoreActiveSetting("aimMode", sCurrentMode);
+        suppressedButtons |= (WPAD_BUTTON_2 | WPAD_BUTTON_RIGHT);
     }
     if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_DOWN) && CheckHotkeyCooldown()) {
         sAlwaysTouch = !sAlwaysTouch;
         ShowToast(sAlwaysTouch ? "WiimoteToVPAD: Always-Touch ON" : "WiimoteToVPAD: Hold B to Touch");
         StoreActiveSetting("alwaysTouch", sAlwaysTouch);
+        suppressedButtons |= (WPAD_BUTTON_2 | WPAD_BUTTON_DOWN);
     }
     if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_LEFT) && CheckHotkeyCooldown()) {
         sDsAspect4x3 = !sDsAspect4x3;
         ShowToast(sDsAspect4x3 ? "WiimoteToVPAD: 4:3 DS Touch Bounds" : "WiimoteToVPAD: 16:9 Fullscreen Touch");
         StoreActiveSetting("dsAspect4x3", sDsAspect4x3);
+        suppressedButtons |= (WPAD_BUTTON_2 | WPAD_BUTTON_LEFT);
     }
 
+    uint32_t effectiveHold = wHold & ~suppressedButtons;
+    KPADStatus effectiveKpad = kpad;
+    effectiveKpad.hold = effectiveHold;
+
     uint32_t mappedButtons = 0;
-    if (wHold & WPAD_BUTTON_A)     mappedButtons |= VPAD_BUTTON_A;
-    if (wHold & WPAD_BUTTON_B)     mappedButtons |= VPAD_BUTTON_ZR;
-    if (wHold & WPAD_BUTTON_1)     mappedButtons |= VPAD_BUTTON_PLUS;
-    if (wHold & WPAD_BUTTON_2)     mappedButtons |= VPAD_BUTTON_MINUS;
-    if (wHold & WPAD_BUTTON_PLUS)  mappedButtons |= VPAD_BUTTON_B;
-    if (wHold & WPAD_BUTTON_MINUS) mappedButtons |= VPAD_BUTTON_Y;
-    if (wHold & WPAD_BUTTON_HOME)  mappedButtons |= VPAD_BUTTON_HOME;
-    if (wHold & WPAD_BUTTON_UP)    mappedButtons |= VPAD_BUTTON_UP;
-    if (wHold & WPAD_BUTTON_DOWN)  mappedButtons |= VPAD_BUTTON_DOWN;
-    if (wHold & WPAD_BUTTON_LEFT)  mappedButtons |= VPAD_BUTTON_LEFT;
-    if (wHold & WPAD_BUTTON_RIGHT) mappedButtons |= VPAD_BUTTON_RIGHT;
+
+    // Evaluate all 12 configurable GamePad targets (one physical button can trigger multiple targets)
+    for (size_t i = 0; i < TARGET_COUNT; i++) {
+        if (IsWiimoteInputPressed(sButtonMappings[i], effectiveKpad)) {
+            mappedButtons |= kTargetDefs[i].vpadMask;
+        }
+    }
+
+    // Fixed system & D-Pad mappings
+    if (effectiveHold & WPAD_BUTTON_HOME)  mappedButtons |= VPAD_BUTTON_HOME;
+    if (effectiveHold & WPAD_BUTTON_UP)    mappedButtons |= VPAD_BUTTON_UP;
+    if (effectiveHold & WPAD_BUTTON_DOWN)  mappedButtons |= VPAD_BUTTON_DOWN;
+    if (effectiveHold & WPAD_BUTTON_LEFT)  mappedButtons |= VPAD_BUTTON_LEFT;
+    if (effectiveHold & WPAD_BUTTON_RIGHT) mappedButtons |= VPAD_BUTTON_RIGHT;
 
     if (kpad.extensionType == WPAD_EXT_NUNCHUK || kpad.extensionType == WPAD_EXT_MPLUS_NUNCHUK) {
-        uint32_t nHold = kpad.nunchuk.hold;
-        if (nHold & WPAD_NUNCHUK_BUTTON_Z) mappedButtons |= VPAD_BUTTON_ZL;
-        if (nHold & WPAD_NUNCHUK_BUTTON_C) mappedButtons |= VPAD_BUTTON_L;
         float nx = clampf(kpad.nunchuk.stick.x, -1.0f, 1.0f);
         float ny = clampf(kpad.nunchuk.stick.y, -1.0f, 1.0f);
         if (std::fabs(nx) > 0.08f || std::fabs(ny) > 0.08f) {
@@ -354,7 +894,7 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
             sLastTouchX = sLastTouchX * smoothFactor + targetX * (1.0f - smoothFactor);
             sLastTouchY = sLastTouchY * smoothFactor + targetY * (1.0f - smoothFactor);
         }
-        bool shouldTouch = sAlwaysTouch || ((wHold & WPAD_BUTTON_B) != 0);
+        bool shouldTouch = sAlwaysTouch || ((effectiveHold & WPAD_BUTTON_B) != 0);
         if (shouldTouch && irValid) {
             vpad.tpNormal.touched = 1;
             vpad.tpNormal.x = static_cast<uint16_t>(clampf(sLastTouchX, 0.0f, 4095.0f));
