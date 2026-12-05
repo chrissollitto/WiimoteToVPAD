@@ -34,7 +34,6 @@ static int32_t sIrSensitivity = 100;
 static int32_t sSmoothing = 35;
 
 static bool sPluginPaused = true;
-static bool sSuppressA = false;
 static bool sNotificationsReady = false;
 static bool sMplsRequested = false;
 static uint32_t sPrevHold = 0;
@@ -228,9 +227,8 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     uint32_t wTrig = wHold & ~sPrevHold;
     sPrevHold = wHold;
 
-    if ((wHold & WPAD_BUTTON_MINUS) && (wTrig & WPAD_BUTTON_A) && CheckHotkeyCooldown()) {
+    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_UP) && CheckHotkeyCooldown()) {
         sPluginPaused = !sPluginPaused;
-        sSuppressA = true;
         ShowToast(sPluginPaused ? "WiimoteToVPAD: PAUSED (Native Wiimote)" : "WiimoteToVPAD: ACTIVE (GamePad Mode)");
         return result;
     }
@@ -244,30 +242,29 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
 
     VPADStatus &vpad = buffers[0];
 
-    if ((wHold & WPAD_BUTTON_MINUS) && (wTrig & WPAD_BUTTON_1) && CheckHotkeyCooldown()) {
+    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_RIGHT) && CheckHotkeyCooldown()) {
         sCurrentMode = (sCurrentMode == MODE_IR_TO_TOUCH) ? MODE_IR_TO_GYRO : MODE_IR_TO_TOUCH;
         ShowToast(sCurrentMode == MODE_IR_TO_GYRO ? "WiimoteToVPAD: Gyro / IR Mode" : "WiimoteToVPAD: IR-to-Touch Mode");
         WUPSStorageAPI::Store("aimMode", sCurrentMode);
     }
-    if ((wHold & WPAD_BUTTON_MINUS) && (wTrig & WPAD_BUTTON_2) && CheckHotkeyCooldown()) {
+    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_DOWN) && CheckHotkeyCooldown()) {
         sAlwaysTouch = !sAlwaysTouch;
         ShowToast(sAlwaysTouch ? "WiimoteToVPAD: Always-Touch ON" : "WiimoteToVPAD: Hold B to Touch");
         WUPSStorageAPI::Store("alwaysTouch", sAlwaysTouch);
     }
-    if ((wHold & WPAD_BUTTON_MINUS) && (wTrig & WPAD_BUTTON_UP) && CheckHotkeyCooldown()) {
+    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_LEFT) && CheckHotkeyCooldown()) {
         sDsAspect4x3 = !sDsAspect4x3;
         ShowToast(sDsAspect4x3 ? "WiimoteToVPAD: 4:3 DS Touch Bounds" : "WiimoteToVPAD: 16:9 Fullscreen Touch");
         WUPSStorageAPI::Store("dsAspect4x3", sDsAspect4x3);
     }
 
     uint32_t mappedButtons = 0;
-    if (!(wHold & WPAD_BUTTON_A)) sSuppressA = false;
-    if ((wHold & WPAD_BUTTON_A) && !sSuppressA) mappedButtons |= VPAD_BUTTON_A;
+    if (wHold & WPAD_BUTTON_A)     mappedButtons |= VPAD_BUTTON_A;
     if (wHold & WPAD_BUTTON_B)     mappedButtons |= VPAD_BUTTON_ZR;
-    if (wHold & WPAD_BUTTON_1)     mappedButtons |= VPAD_BUTTON_X;
-    if (wHold & WPAD_BUTTON_2)     mappedButtons |= VPAD_BUTTON_Y;
-    if (wHold & WPAD_BUTTON_PLUS)  mappedButtons |= VPAD_BUTTON_PLUS;
-    if (wHold & WPAD_BUTTON_MINUS) mappedButtons |= VPAD_BUTTON_MINUS;
+    if (wHold & WPAD_BUTTON_1)     mappedButtons |= VPAD_BUTTON_PLUS;
+    if (wHold & WPAD_BUTTON_2)     mappedButtons |= VPAD_BUTTON_MINUS;
+    if (wHold & WPAD_BUTTON_PLUS)  mappedButtons |= VPAD_BUTTON_B;
+    if (wHold & WPAD_BUTTON_MINUS) mappedButtons |= VPAD_BUTTON_Y;
     if (wHold & WPAD_BUTTON_HOME)  mappedButtons |= VPAD_BUTTON_HOME;
     if (wHold & WPAD_BUTTON_UP)    mappedButtons |= VPAD_BUTTON_UP;
     if (wHold & WPAD_BUTTON_DOWN)  mappedButtons |= VPAD_BUTTON_DOWN;
@@ -276,8 +273,8 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
 
     if (kpad.extensionType == WPAD_EXT_NUNCHUK || kpad.extensionType == WPAD_EXT_MPLUS_NUNCHUK) {
         uint32_t nHold = kpad.nunchuk.hold;
-        if (nHold & WPAD_NUNCHUK_BUTTON_Z) mappedButtons |= VPAD_BUTTON_L;
-        if (nHold & WPAD_NUNCHUK_BUTTON_C) mappedButtons |= VPAD_BUTTON_ZL;
+        if (nHold & WPAD_NUNCHUK_BUTTON_Z) mappedButtons |= VPAD_BUTTON_ZL;
+        if (nHold & WPAD_NUNCHUK_BUTTON_C) mappedButtons |= VPAD_BUTTON_L;
         float nx = clampf(kpad.nunchuk.stick.x, -1.0f, 1.0f);
         float ny = clampf(kpad.nunchuk.stick.y, -1.0f, 1.0f);
         if (std::fabs(nx) > 0.08f || std::fabs(ny) > 0.08f) {
@@ -342,4 +339,3 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
 WUPS_MUST_REPLACE(KPADReadEx, WUPS_LOADER_LIBRARY_PADSCORE, KPADReadEx);
 WUPS_MUST_REPLACE(KPADRead, WUPS_LOADER_LIBRARY_PADSCORE, KPADRead);
 WUPS_MUST_REPLACE(VPADRead, WUPS_LOADER_LIBRARY_VPAD, VPADRead);
-
