@@ -103,6 +103,7 @@ static int32_t sButtonMappings[TARGET_COUNT] = {
 static int32_t sCurrentMode = MODE_IR_TO_TOUCH;
 static bool sAlwaysTouch = false;
 static bool sDsAspect4x3 = false;
+static bool sDpadToRightStick = false;
 static int32_t sIrSensitivity = 100;
 static int32_t sSmoothing = 35;
 
@@ -216,6 +217,7 @@ static void LoadProfileForTitle(uint64_t titleId) {
     WUPSStorageAPI::GetOrStoreDefault("aimMode", sCurrentMode, static_cast<int32_t>(MODE_IR_TO_TOUCH));
     WUPSStorageAPI::GetOrStoreDefault("alwaysTouch", sAlwaysTouch, false);
     WUPSStorageAPI::GetOrStoreDefault("dsAspect4x3", sDsAspect4x3, false);
+    WUPSStorageAPI::GetOrStoreDefault("dpadToRightStick", sDpadToRightStick, false);
     WUPSStorageAPI::GetOrStoreDefault("irSensitivity", sIrSensitivity, 100);
     WUPSStorageAPI::GetOrStoreDefault("smoothing", sSmoothing, 35);
 
@@ -236,6 +238,9 @@ static void LoadProfileForTitle(uint64_t titleId) {
 
     MakeGameKey(keyBuf, sizeof(keyBuf), titleId, "dsAspect4x3");
     WUPSStorageAPI::GetOrStoreDefault(keyBuf, sDsAspect4x3, sDsAspect4x3);
+
+    MakeGameKey(keyBuf, sizeof(keyBuf), titleId, "dpadToRightStick");
+    WUPSStorageAPI::GetOrStoreDefault(keyBuf, sDpadToRightStick, sDpadToRightStick);
 
     MakeGameKey(keyBuf, sizeof(keyBuf), titleId, "irSensitivity");
     WUPSStorageAPI::GetOrStoreDefault(keyBuf, sIrSensitivity, sIrSensitivity);
@@ -290,6 +295,7 @@ static void ResetCurrentGameToGlobalDefaults() {
         StoreActiveSetting("aimMode", sCurrentMode);
         StoreActiveSetting("alwaysTouch", sAlwaysTouch);
         StoreActiveSetting("dsAspect4x3", sDsAspect4x3);
+        StoreActiveSetting("dpadToRightStick", sDpadToRightStick);
         StoreActiveSetting("irSensitivity", sIrSensitivity);
         StoreActiveSetting("smoothing", sSmoothing);
 
@@ -563,6 +569,11 @@ static void OnDsAspectChanged([[maybe_unused]] ConfigItemBoolean *item, bool new
     StoreActiveSetting("dsAspect4x3", sDsAspect4x3);
 }
 
+static void OnDpadToRightStickChanged([[maybe_unused]] ConfigItemBoolean *item, bool newValue) {
+    sDpadToRightStick = newValue;
+    StoreActiveSetting("dpadToRightStick", sDpadToRightStick);
+}
+
 static void OnSensitivityChanged([[maybe_unused]] ConfigItemIntegerRange *item, int32_t newValue) {
     sIrSensitivity = newValue;
     StoreActiveSetting("irSensitivity", sIrSensitivity);
@@ -605,6 +616,13 @@ static WUPSConfigAPICallbackStatus ConfigMenuOpenedCallback(WUPSConfigCategoryHa
         return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
     }
     root.add(std::move(dsAspectItem));
+
+    auto dpadRightStickItem = WUPSConfigItemBoolean::Create(
+        "dpadToRightStick", "D-Pad to Right Stick", false, sDpadToRightStick, &OnDpadToRightStickChanged);
+    if (dpadRightStickItem.getHandle().handle == nullptr) {
+        return WUPSCONFIG_API_CALLBACK_RESULT_ERROR;
+    }
+    root.add(std::move(dpadRightStickItem));
 
     auto sensitivityItem = WUPSConfigItemIntegerRange::Create(
         "irSensitivity", "IR / Gyro Sensitivity (%)", 100, sIrSensitivity, 50, 200, &OnSensitivityChanged);
@@ -860,12 +878,26 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         }
     }
 
-    // Fixed system & D-Pad mappings
-    if (effectiveHold & WPAD_BUTTON_HOME)  mappedButtons |= VPAD_BUTTON_HOME;
-    if (effectiveHold & WPAD_BUTTON_UP)    mappedButtons |= VPAD_BUTTON_UP;
-    if (effectiveHold & WPAD_BUTTON_DOWN)  mappedButtons |= VPAD_BUTTON_DOWN;
-    if (effectiveHold & WPAD_BUTTON_LEFT)  mappedButtons |= VPAD_BUTTON_LEFT;
-    if (effectiveHold & WPAD_BUTTON_RIGHT) mappedButtons |= VPAD_BUTTON_RIGHT;
+    // Fixed system button & optional D-Pad mapping
+    if (effectiveHold & WPAD_BUTTON_HOME) mappedButtons |= VPAD_BUTTON_HOME;
+
+    if (sDpadToRightStick) {
+        float rx = 0.0f;
+        float ry = 0.0f;
+        if (effectiveHold & WPAD_BUTTON_LEFT)  rx -= 1.0f;
+        if (effectiveHold & WPAD_BUTTON_RIGHT) rx += 1.0f;
+        if (effectiveHold & WPAD_BUTTON_DOWN)  ry -= 1.0f;
+        if (effectiveHold & WPAD_BUTTON_UP)    ry += 1.0f;
+        if (rx != 0.0f || ry != 0.0f) {
+            vpad.rightStick.x = rx;
+            vpad.rightStick.y = ry;
+        }
+    } else {
+        if (effectiveHold & WPAD_BUTTON_UP)    mappedButtons |= VPAD_BUTTON_UP;
+        if (effectiveHold & WPAD_BUTTON_DOWN)  mappedButtons |= VPAD_BUTTON_DOWN;
+        if (effectiveHold & WPAD_BUTTON_LEFT)  mappedButtons |= VPAD_BUTTON_LEFT;
+        if (effectiveHold & WPAD_BUTTON_RIGHT) mappedButtons |= VPAD_BUTTON_RIGHT;
+    }
 
     if (kpad.extensionType == WPAD_EXT_NUNCHUK || kpad.extensionType == WPAD_EXT_MPLUS_NUNCHUK) {
         float nx = clampf(kpad.nunchuk.stick.x, -1.0f, 1.0f);

@@ -8,6 +8,7 @@ An Aroma plugin (`WiimoteToVPAD.wps`) for the Nintendo Wii U that maps a synced 
 
 * **IR-to-Touchscreen Mode:** Maps the Wii Remote's IR pointer directly to Wii U GamePad touchscreen coordinates (`0–4095`), ideal for touch-aimed games like *Kid Icarus: Uprising* or Nintendo DS Virtual Console titles.
 * **Gyro / IR Mode:** Maps Wii MotionPlus angular velocity and attitude (with an IR/accelerometer fallback for standard Wii Remotes) to the GamePad gyroscope for titles like *Star Fox Zero*.
+* **Optional D-Pad to Right Stick:** Toggleable option (off by default) to route Wii Remote D-Pad directions to the GamePad's right analog stick (`vpad.rightStick`) instead of GamePad D-Pad buttons when a game expects right-stick camera/aiming.
 * **Clean Touch-Release & Native Input Muting:** Explicitly clears GamePad touch state (`touched = 0`, `validity = 0`) when touch input is released or IR tracking is lost, mutes native `KPAD` inputs on `WPAD_CHAN_0` while active so games do not receive duplicate Wii Remote inputs, and suppresses `2` + D-Pad hotkey buttons on the trigger frame so unintended button presses do not leak through.
 * **Interactive Button Remapping:** Remap all 12 configurable GamePad targets (`A`, `B`, `X`, `Y`, `L`, `R`, `ZL`, `ZR`, `L3`, `R3`, `+`, and `-`) in the Aroma config menu to Wii Remote or Nunchuk inputs (or `None (Unmapped)`), including multi-target mappings and `X` to clear.
 * **Reset to Global Defaults:** Reset the current game's settings and button mappings back to global defaults directly from the Aroma config menu (`Reset Game to Global Defaults`).
@@ -30,7 +31,7 @@ When **ACTIVE (GamePad Mode)**, inputs from Wii Remote Slot 1 (`WPAD_CHAN_0`) an
 | **Wii Remote `-`** | **`Y`** (`VPAD_BUTTON_Y`) | Default face button (configurable) |
 | **Wii Remote `1`** | **`+` (Start)** (`VPAD_BUTTON_PLUS`) | Default Pause / Start menu (configurable) |
 | **Wii Remote `2`** | **`-` (Select)** (`VPAD_BUTTON_MINUS`) | Default `-` (configurable); also acts as the hotkey modifier |
-| **Wii Remote `D-Pad`** | **GamePad `D-Pad`** | Fixed Up / Down / Left / Right (hotkey buttons suppressed on trigger frame) |
+| **Wii Remote `D-Pad`** | **GamePad `D-Pad`** *(or **Right Stick**)* | Maps to GamePad D-Pad by default, or `vpad.rightStick` when **D-Pad to Right Stick** is enabled (hotkey buttons suppressed on trigger frame) |
 | **Wii Remote `Home`** | **`HOME`** (`VPAD_BUTTON_HOME`) | Handled by system HOME Menu |
 | **Nunchuk Analog Stick** | **Left Stick** (`vpad.leftStick`) | Full 360° analog movement (`0.08` deadzone) |
 | **Wii Remote IR Pointer** | **Touchscreen / Gyro** | Depends on active Aiming Mode |
@@ -57,6 +58,7 @@ Open the Aroma Plugin Config Menu (`L + D-Pad Down + Minus` on GamePad, or via t
 * **Aiming Mode:** `IR-to-Touch (Kid Icarus / DS)` or `Gyro / IR (Star Fox Zero)`
 * **Always-Touch (No Hold B):** `On` / `Off`
 * **4:3 DS Screen Bounds:** `On` (centered `1536` half-width) / `Off` (fullscreen `2048` half-width)
+* **D-Pad to Right Stick:** `On` / `Off` (default `Off`; routes Wiimote D-Pad to GamePad right stick instead of GamePad D-Pad)
 * **IR / Gyro Sensitivity (%):** `50%` – `200%` (default `100%`)
 * **Pointer Smoothing (%):** `0%` – `85%` (default `35%`)
 * **Button Mapping:** Interactive capture for all 12 GamePad targets (`A`, `B`, `X`, `Y`, `L`, `R`, `ZL`, `ZR`, `L3`, `R3`, `+`, `-`), with `A` to capture a single Wiimote/Nunchuk button, `X` to clear to unmapped, and `B` to cancel
