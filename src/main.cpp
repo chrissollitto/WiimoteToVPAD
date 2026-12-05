@@ -309,6 +309,11 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
             vpad.tpNormal.validity = VPAD_VALID;
             vpad.tpFiltered1 = vpad.tpNormal;
             vpad.tpFiltered2 = vpad.tpNormal;
+        } else {
+            vpad.tpNormal.touched = 0;
+            vpad.tpNormal.validity = VPAD_INVALID;
+            vpad.tpFiltered1 = vpad.tpNormal;
+            vpad.tpFiltered2 = vpad.tpNormal;
         }
     } else if (sCurrentMode == MODE_IR_TO_GYRO) {
         bool hasMotionPlus = (kpad.extensionType == WPAD_EXT_MPLUS || kpad.extensionType == WPAD_EXT_MPLUS_NUNCHUK);
