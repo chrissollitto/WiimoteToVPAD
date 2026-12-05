@@ -908,9 +908,23 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         }
     }
 
-    uint32_t prevVpadHold = vpad.hold;
-    vpad.hold |= mappedButtons;
-    vpad.trigger |= (vpad.hold & ~prevVpadHold);
+    // Compute per-call edge transitions against the mapped buttons present on the prior VPADRead call
+    static uint32_t sPrevMappedBits = 0;
+    uint32_t rawHold = vpad.hold;
+    uint32_t rawTrig = vpad.trigger;
+    uint32_t rawRel  = vpad.release;
+
+    uint32_t basePrevHold = (rawHold & ~sPrevMappedBits);
+    uint32_t nextHold = basePrevHold | mappedButtons;
+
+    // Newly pressed mapped bits trigger once on rising edge; previously held mapped bits now sit in hold
+    uint32_t mappedTrig = mappedButtons & ~sPrevMappedBits;
+    uint32_t mappedRel  = sPrevMappedBits & ~mappedButtons;
+
+    vpad.hold = nextHold;
+    vpad.trigger = (rawTrig & ~sPrevMappedBits) | mappedTrig;
+    vpad.release = (rawRel & ~sPrevMappedBits) | mappedRel;
+    sPrevMappedBits = mappedButtons;
 
     bool irValid = (kpad.posValid > 0);
     float sens = static_cast<float>(sIrSensitivity) / 100.0f;
@@ -965,7 +979,6 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     }
     return result;
 }
-
 WUPS_MUST_REPLACE(KPADReadEx, WUPS_LOADER_LIBRARY_PADSCORE, KPADReadEx);
 WUPS_MUST_REPLACE(KPADRead, WUPS_LOADER_LIBRARY_PADSCORE, KPADRead);
 WUPS_MUST_REPLACE(VPADRead, WUPS_LOADER_LIBRARY_VPAD, VPADRead);
