@@ -926,8 +926,18 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     vpad.release = (rawRel & ~sPrevMappedBits) | mappedRel;
     sPrevMappedBits = mappedButtons;
 
+    // Populate GamePad accelerometer fields in all active modes so drc-test and games
+    // receive live gravity and linear acceleration vectors from the Wiimote.
+    vpad.accelorometer.acc.x = kpad.acc.x;
+    vpad.accelorometer.acc.y = -kpad.acc.z;
+    vpad.accelorometer.acc.z = -kpad.acc.y;
+    vpad.accelorometer.magnitude = kpad.accMagnitude;
+    vpad.accelorometer.variation = kpad.accVariation;
+
     bool irValid = (kpad.posValid > 0);
     float sens = static_cast<float>(sIrSensitivity) / 100.0f;
+
+    // Clamped values for touch screen bounds [0, 4095]
     float irX = clampf(kpad.pos.x * sens, -1.0f, 1.0f);
     float irY = clampf(kpad.pos.y * sens, -1.0f, 1.0f);
 
@@ -964,17 +974,39 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
             vpad.angle.y = kpad.mplus.angles.z * sens;
             vpad.angle.z = -kpad.mplus.angles.y * sens;
         } else {
+            static float sSmoothGyroIrX = 0.0f;
+            static float sSmoothGyroIrY = 0.0f;
+
+            constexpr float kDeadzone = 0.05f;
+            constexpr float kMaxScaledIr = 1.5f;
+            float smoothFactor = clampf(static_cast<float>(sSmoothing) / 100.0f, 0.0f, 0.85f);
+
+            float targetIrX = 0.0f;
+            float targetIrY = 0.0f;
+            if (irValid) {
+                float rawX = kpad.pos.x * sens;
+                float rawY = kpad.pos.y * sens;
+                if (std::fabs(rawX) > kDeadzone) {
+                    targetIrX = clampf(rawX, -kMaxScaledIr, kMaxScaledIr);
+                }
+                if (std::fabs(rawY) > kDeadzone) {
+                    targetIrY = clampf(rawY, -kMaxScaledIr, kMaxScaledIr);
+                }
+            }
+
+            sSmoothGyroIrX = sSmoothGyroIrX * smoothFactor + targetIrX * (1.0f - smoothFactor);
+            sSmoothGyroIrY = sSmoothGyroIrY * smoothFactor + targetIrY * (1.0f - smoothFactor);
+
             float rollAngle = irValid
                 ? std::atan2(-kpad.angle.x, -kpad.angle.y)
                 : clampf(-kpad.acc.x, -1.0f, 1.0f) * 1.57f;
             vpad.gyro.z = rollAngle * 1.5f * sens;
             vpad.angle.z = rollAngle * 0.35f * sens;
-            if (irValid) {
-                vpad.gyro.x = -irY * 1.5f;
-                vpad.gyro.y = -irX * 1.5f;
-                vpad.angle.x = -irY * 0.35f;
-                vpad.angle.y = -irX * 0.35f;
-            }
+
+            vpad.gyro.x = -sSmoothGyroIrY * 1.5f;
+            vpad.gyro.y = -sSmoothGyroIrX * 1.5f;
+            vpad.angle.x = -sSmoothGyroIrY * 0.35f;
+            vpad.angle.y = -sSmoothGyroIrX * 0.35f;
         }
     }
     return result;
