@@ -115,7 +115,6 @@ static bool sMplsRequested = false;
 static uint8_t sLastExtensionType = WPAD_EXT_CORE;
 static uint32_t sPrevHold = 0;
 static uint32_t sPrevMappedBits = 0;
-static OSTime sLastHotkeyTime = 0;
 static float sLastTouchX = 2048.0f;
 static float sLastTouchY = 2048.0f;
 
@@ -126,6 +125,20 @@ static inline float clampf(float val, float minVal, float maxVal) {
     if (val < minVal) return minVal;
     if (val > maxVal) return maxVal;
     return val;
+}
+
+static bool IsMotionPlusExt(uint8_t extType) {
+    return extType == WPAD_EXT_MPLUS || extType == WPAD_EXT_MPLUS_NUNCHUK;
+}
+
+static void RequestMotionPlusEnable() {
+    KPADEnableMpls(WPAD_CHAN_0, static_cast<KPADMplsMode>(1));
+    sMplsRequested = true;
+}
+
+static void ResetTouchFilterState() {
+    sLastTouchX = 2048.0f;
+    sLastTouchY = 2048.0f;
 }
 
 static const char *GetWiimoteInputName(int32_t inputId) {
@@ -256,15 +269,6 @@ static void LoadProfileForTitle(uint64_t titleId) {
     }
 
     WUPSStorageAPI::SaveStorage();
-}
-
-static bool CheckHotkeyCooldown() {
-    OSTime now = OSGetSystemTime();
-    if (OSTicksToMilliseconds(now - sLastHotkeyTime) < 300) {
-        return false;
-    }
-    sLastHotkeyTime = now;
-    return true;
 }
 
 static void ShowToast(const char *msg) {
@@ -698,6 +702,7 @@ ON_APPLICATION_START() {
     sPluginPaused = true;
     sPrevHold = 0;
     sPrevMappedBits = 0;
+    ResetTouchFilterState();
 
     sActiveTitleId = OSGetTitleID();
     LoadProfileForTitle(sActiveTitleId);
@@ -713,6 +718,7 @@ ON_APPLICATION_ENDS() {
     sHasCachedKpad = false;
     sPrevHold = 0;
     sPrevMappedBits = 0;
+    ResetTouchFilterState();
 }
 
 DECL_FUNCTION(int32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t size, KPADError *error) {
@@ -813,14 +819,15 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         sMplsRequested = false;
         sLastExtensionType = WPAD_EXT_CORE;
         sHasCachedKpad = false;
+        sPrevMappedBits = 0;
+        ResetTouchFilterState();
         return result;
     }
 
     if (readCount > 0 && kpadErr == KPAD_ERROR_OK) {
         if (kpad.extensionType != sLastExtensionType) {
             sLastExtensionType = kpad.extensionType;
-            if (kpad.extensionType == WPAD_EXT_MPLUS ||
-                kpad.extensionType == WPAD_EXT_MPLUS_NUNCHUK) {
+            if (!IsMotionPlusExt(kpad.extensionType)) {
                 sMplsRequested = false;
             }
         }
@@ -833,18 +840,19 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         return result;
     }
 
-    if (!sMplsRequested) {
-        KPADEnableMpls(WPAD_CHAN_0, static_cast<KPADMplsMode>(1));
-        sMplsRequested = true;
+    if (IsMotionPlusExt(kpad.extensionType) && !sMplsRequested) {
+        RequestMotionPlusEnable();
     }
 
     uint32_t wHold = kpad.hold;
-    uint32_t wTrig = wHold & ~sPrevHold;
-    sPrevHold = wHold;
 
-    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_UP) && CheckHotkeyCooldown()) {
+    if ((wHold & WPAD_BUTTON_2) && ((wHold & ~sPrevHold) & WPAD_BUTTON_UP)) {
         sPluginPaused = !sPluginPaused;
+        sPrevHold = wHold;
         sPrevMappedBits = 0;
+        if (!sPluginPaused) {
+            ResetTouchFilterState();
+        }
         ShowToast(sPluginPaused ? "WiimoteToVPAD: PAUSED (Native Wiimote)" : "WiimoteToVPAD: ACTIVE (GamePad Mode)");
         return result;
     }
@@ -852,6 +860,9 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         sPrevMappedBits = 0;
         return result;
     }
+
+    uint32_t wTrig = wHold & ~sPrevHold;
+    sPrevHold = wHold;
 
     if (result <= 0) {
         std::memset(&buffers[0], 0, sizeof(VPADStatus));
@@ -864,19 +875,19 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     // Suppress Wiimote 2 and the triggered D-Pad direction on the frame a 2 + D-Pad hotkey fires
     uint32_t suppressedButtons = 0;
 
-    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_RIGHT) && CheckHotkeyCooldown()) {
+    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_RIGHT)) {
         sCurrentMode = (sCurrentMode == MODE_IR_TO_TOUCH) ? MODE_IR_TO_GYRO : MODE_IR_TO_TOUCH;
         ShowToast(sCurrentMode == MODE_IR_TO_GYRO ? "WiimoteToVPAD: Gyro / IR Mode" : "WiimoteToVPAD: IR-to-Touch Mode");
         StoreActiveSetting("aimMode", sCurrentMode);
         suppressedButtons |= (WPAD_BUTTON_2 | WPAD_BUTTON_RIGHT);
     }
-    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_DOWN) && CheckHotkeyCooldown()) {
+    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_DOWN)) {
         sAlwaysTouch = !sAlwaysTouch;
         ShowToast(sAlwaysTouch ? "WiimoteToVPAD: Always-Touch ON" : "WiimoteToVPAD: Hold B to Touch");
         StoreActiveSetting("alwaysTouch", sAlwaysTouch);
         suppressedButtons |= (WPAD_BUTTON_2 | WPAD_BUTTON_DOWN);
     }
-    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_LEFT) && CheckHotkeyCooldown()) {
+    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_LEFT)) {
         sDsAspect4x3 = !sDsAspect4x3;
         ShowToast(sDsAspect4x3 ? "WiimoteToVPAD: 4:3 DS Touch Bounds" : "WiimoteToVPAD: 16:9 Fullscreen Touch");
         StoreActiveSetting("dsAspect4x3", sDsAspect4x3);
@@ -982,7 +993,7 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
             vpad.tpFiltered2 = vpad.tpNormal;
         }
     } else if (sCurrentMode == MODE_IR_TO_GYRO) {
-        bool hasMotionPlus = (kpad.extensionType == WPAD_EXT_MPLUS || kpad.extensionType == WPAD_EXT_MPLUS_NUNCHUK);
+        bool hasMotionPlus = IsMotionPlusExt(kpad.extensionType);
         if (hasMotionPlus) {
             vpad.gyro.x = kpad.mplus.acc.x * sens;
             vpad.gyro.y = kpad.mplus.acc.z * sens;
