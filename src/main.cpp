@@ -9,6 +9,7 @@
 #include <padscore/kpad.h>
 #include <padscore/wpad.h>
 #include <notifications/notifications.h>
+#include <coreinit/memdefaultheap.h>
 #include <coreinit/time.h>
 #include <coreinit/title.h>
 #include <cstdio>
@@ -112,6 +113,7 @@ static bool sPluginPaused = true;
 static bool sConfigMenuOpen = false;
 static bool sNotificationsReady = false;
 static bool sMplsRequested = false;
+static void *sMplsWorkBuf = nullptr;
 static uint8_t sLastExtensionType = WPAD_EXT_CORE;
 static uint32_t sPrevHold = 0;
 static uint32_t sPrevMappedBits = 0;
@@ -131,8 +133,33 @@ static bool IsMotionPlusExt(uint8_t extType) {
     return extType == WPAD_EXT_MPLUS || extType == WPAD_EXT_MPLUS_NUNCHUK;
 }
 
-static void RequestMotionPlusEnable() {
-    KPADEnableMpls(WPAD_CHAN_0, static_cast<KPADMplsMode>(1));
+static void EnsureMplsWorkarea() {
+    if (sMplsWorkBuf != nullptr) {
+        return;
+    }
+    uint32_t workSize = KPADGetMplsWorkSize();
+    if (workSize > 0) {
+        sMplsWorkBuf = MEMAllocFromDefaultHeapEx(workSize, 32);
+        if (sMplsWorkBuf != nullptr) {
+            KPADSetMplsWorkarea(sMplsWorkBuf);
+        }
+    }
+}
+
+static void FreeMplsWorkarea() {
+    if (sMplsWorkBuf != nullptr) {
+        KPADDisableMpls(WPAD_CHAN_0);
+        KPADSetMplsWorkarea(nullptr);
+        MEMFreeToDefaultHeap(sMplsWorkBuf);
+        sMplsWorkBuf = nullptr;
+    }
+}
+
+static void RequestMotionPlusEnable(uint8_t extType) {
+    EnsureMplsWorkarea();
+    bool hasNunchuk = (extType == WPAD_EXT_NUNCHUK || extType == WPAD_EXT_MPLUS_NUNCHUK);
+    KPADMplsMode mode = hasNunchuk ? WPAD_MPLS_MODE_MPLS_NUNCHUK : WPAD_MPLS_MODE_MPLS_ONLY;
+    KPADEnableMpls(WPAD_CHAN_0, mode);
     sMplsRequested = true;
 }
 
@@ -687,6 +714,7 @@ INITIALIZE_PLUGIN() {
 }
 
 DEINITIALIZE_PLUGIN() {
+    FreeMplsWorkarea();
     if (sNotificationsReady) {
         NotificationModule_DeInitLibrary();
         sNotificationsReady = false;
@@ -696,6 +724,7 @@ DEINITIALIZE_PLUGIN() {
 ON_APPLICATION_START() {
     KPADInit();
     WPADEnableURCC(1);
+    EnsureMplsWorkarea();
     sMplsRequested = false;
     sLastExtensionType = WPAD_EXT_CORE;
     sHasCachedKpad = false;
@@ -710,6 +739,7 @@ ON_APPLICATION_START() {
 
 ON_APPLICATION_ENDS() {
     WUPSStorageAPI::SaveStorage();
+    FreeMplsWorkarea();
     sActiveTitleId = 0;
     sPluginPaused = true;
     sConfigMenuOpen = false;
@@ -813,6 +843,7 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     if (kpadErr == KPAD_ERROR_UNINITIALIZED) {
         KPADInit();
         WPADEnableURCC(1);
+        EnsureMplsWorkarea();
         return result;
     }
     if (kpadErr == static_cast<KPADError>(WPAD_ERROR_NO_CONTROLLER)) {
@@ -825,12 +856,7 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     }
 
     if (readCount > 0 && kpadErr == KPAD_ERROR_OK) {
-        if (kpad.extensionType != sLastExtensionType) {
-            sLastExtensionType = kpad.extensionType;
-            if (!IsMotionPlusExt(kpad.extensionType)) {
-                sMplsRequested = false;
-            }
-        }
+        sLastExtensionType = kpad.extensionType;
         sCachedKpad = kpad;
         sHasCachedKpad = true;
     } else if (sHasCachedKpad) {
@@ -840,8 +866,8 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         return result;
     }
 
-    if (IsMotionPlusExt(kpad.extensionType) && !sMplsRequested) {
-        RequestMotionPlusEnable();
+    if (!sMplsRequested) {
+        RequestMotionPlusEnable(kpad.extensionType);
     }
 
     uint32_t wHold = kpad.hold;
@@ -851,6 +877,7 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_UP)) {
         sPluginPaused = !sPluginPaused;
         sPrevMappedBits = 0;
+        sMplsRequested = false;
         if (!sPluginPaused) {
             ResetTouchFilterState();
         }
@@ -993,12 +1020,17 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     } else if (sCurrentMode == MODE_IR_TO_GYRO) {
         bool hasMotionPlus = IsMotionPlusExt(kpad.extensionType);
         if (hasMotionPlus) {
-            vpad.gyro.x = kpad.mplus.acc.x * sens;
-            vpad.gyro.y = kpad.mplus.acc.z * sens;
-            vpad.gyro.z = -kpad.mplus.acc.y * sens;
-            vpad.angle.x = kpad.mplus.angles.x * sens;
-            vpad.angle.y = kpad.mplus.angles.z * sens;
-            vpad.angle.z = -kpad.mplus.angles.y * sens;
+            vpad.gyro.x = kpad.mplus.acc.x;
+            vpad.gyro.y = kpad.mplus.acc.z;
+            vpad.gyro.z = -kpad.mplus.acc.y;
+
+            vpad.angle.x = kpad.mplus.angles.x;
+            vpad.angle.y = kpad.mplus.angles.z;
+            vpad.angle.z = -kpad.mplus.angles.y;
+
+            vpad.direction.x = {kpad.mplus.dirX.x, kpad.mplus.dirX.y, kpad.mplus.dirX.z};
+            vpad.direction.y = {kpad.mplus.dirY.x, kpad.mplus.dirY.y, kpad.mplus.dirY.z};
+            vpad.direction.z = {kpad.mplus.dirZ.x, kpad.mplus.dirZ.y, kpad.mplus.dirZ.z};
         } else {
             static float sSmoothGyroIrX = 0.0f;
             static float sSmoothGyroIrY = 0.0f;
