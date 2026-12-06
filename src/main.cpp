@@ -112,7 +112,9 @@ static bool sPluginPaused = true;
 static bool sConfigMenuOpen = false;
 static bool sNotificationsReady = false;
 static bool sMplsRequested = false;
+static uint8_t sLastExtensionType = WPAD_EXT_CORE;
 static uint32_t sPrevHold = 0;
+static uint32_t sPrevMappedBits = 0;
 static OSTime sLastHotkeyTime = 0;
 static float sLastTouchX = 2048.0f;
 static float sLastTouchY = 2048.0f;
@@ -691,9 +693,11 @@ ON_APPLICATION_START() {
     KPADInit();
     WPADEnableURCC(1);
     sMplsRequested = false;
+    sLastExtensionType = WPAD_EXT_CORE;
     sHasCachedKpad = false;
     sPluginPaused = true;
     sPrevHold = 0;
+    sPrevMappedBits = 0;
 
     sActiveTitleId = OSGetTitleID();
     LoadProfileForTitle(sActiveTitleId);
@@ -705,8 +709,10 @@ ON_APPLICATION_ENDS() {
     sPluginPaused = true;
     sConfigMenuOpen = false;
     sMplsRequested = false;
+    sLastExtensionType = WPAD_EXT_CORE;
     sHasCachedKpad = false;
     sPrevHold = 0;
+    sPrevMappedBits = 0;
 }
 
 DECL_FUNCTION(int32_t, KPADReadEx, KPADChan chan, KPADStatus *data, uint32_t size, KPADError *error) {
@@ -805,11 +811,19 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     }
     if (kpadErr == static_cast<KPADError>(WPAD_ERROR_NO_CONTROLLER)) {
         sMplsRequested = false;
+        sLastExtensionType = WPAD_EXT_CORE;
         sHasCachedKpad = false;
         return result;
     }
 
     if (readCount > 0 && kpadErr == KPAD_ERROR_OK) {
+        if (kpad.extensionType != sLastExtensionType) {
+            sLastExtensionType = kpad.extensionType;
+            if (kpad.extensionType == WPAD_EXT_MPLUS ||
+                kpad.extensionType == WPAD_EXT_MPLUS_NUNCHUK) {
+                sMplsRequested = false;
+            }
+        }
         sCachedKpad = kpad;
         sHasCachedKpad = true;
     } else if (sHasCachedKpad) {
@@ -830,10 +844,14 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
 
     if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_UP) && CheckHotkeyCooldown()) {
         sPluginPaused = !sPluginPaused;
+        sPrevMappedBits = 0;
         ShowToast(sPluginPaused ? "WiimoteToVPAD: PAUSED (Native Wiimote)" : "WiimoteToVPAD: ACTIVE (GamePad Mode)");
         return result;
     }
-    if (sPluginPaused || sConfigMenuOpen) return result;
+    if (sPluginPaused || sConfigMenuOpen) {
+        sPrevMappedBits = 0;
+        return result;
+    }
 
     if (result <= 0) {
         std::memset(&buffers[0], 0, sizeof(VPADStatus));
@@ -909,7 +927,6 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     }
 
     // Compute per-call edge transitions against the mapped buttons present on the prior VPADRead call
-    static uint32_t sPrevMappedBits = 0;
     uint32_t rawHold = vpad.hold;
     uint32_t rawTrig = vpad.trigger;
     uint32_t rawRel  = vpad.release;
