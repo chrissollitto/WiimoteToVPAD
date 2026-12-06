@@ -845,10 +845,11 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     }
 
     uint32_t wHold = kpad.hold;
+    uint32_t wTrig = wHold & ~sPrevHold;
+    sPrevHold = wHold;
 
-    if ((wHold & WPAD_BUTTON_2) && ((wHold & ~sPrevHold) & WPAD_BUTTON_UP)) {
+    if ((wHold & WPAD_BUTTON_2) && (wTrig & WPAD_BUTTON_UP)) {
         sPluginPaused = !sPluginPaused;
-        sPrevHold = wHold;
         sPrevMappedBits = 0;
         if (!sPluginPaused) {
             ResetTouchFilterState();
@@ -860,9 +861,6 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         sPrevMappedBits = 0;
         return result;
     }
-
-    uint32_t wTrig = wHold & ~sPrevHold;
-    sPrevHold = wHold;
 
     if (result <= 0) {
         std::memset(&buffers[0], 0, sizeof(VPADStatus));
