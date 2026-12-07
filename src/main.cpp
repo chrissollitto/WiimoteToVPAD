@@ -855,7 +855,8 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         return result;
     }
 
-    if (readCount > 0 && kpadErr == KPAD_ERROR_OK) {
+    bool freshKpadRead = (readCount > 0 && kpadErr == KPAD_ERROR_OK);
+    if (freshKpadRead) {
         sLastExtensionType = kpad.extensionType;
         sCachedKpad = kpad;
         sHasCachedKpad = true;
@@ -890,9 +891,7 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
     }
 
     if (result <= 0) {
-        std::memset(&buffers[0], 0, sizeof(VPADStatus));
-        result = 1;
-        if (outError) *outError = VPAD_READ_SUCCESS;
+        return result;
     }
 
     VPADStatus &vpad = buffers[0];
@@ -1019,18 +1018,22 @@ DECL_FUNCTION(int32_t, VPADRead, VPADChan chan, VPADStatus *buffers, uint32_t co
         }
     } else if (sCurrentMode == MODE_IR_TO_GYRO) {
         bool hasMotionPlus = IsMotionPlusExt(kpad.extensionType);
+        int mplsStatus = static_cast<int>(KPADGetMplsStatus(WPAD_CHAN_0));
+
         if (hasMotionPlus) {
-            vpad.gyro.x = kpad.mplus.acc.x;
-            vpad.gyro.y = kpad.mplus.acc.z;
-            vpad.gyro.z = -kpad.mplus.acc.y;
+            if (freshKpadRead && (mplsStatus == WPAD_MPLS_MODE_MPLS_ONLY || mplsStatus == WPAD_MPLS_MODE_MPLS_NUNCHUK)) {
+                vpad.gyro.x = kpad.mplus.acc.x;
+                vpad.gyro.y = kpad.mplus.acc.z;
+                vpad.gyro.z = -kpad.mplus.acc.y;
 
-            vpad.angle.x = kpad.mplus.angles.x;
-            vpad.angle.y = kpad.mplus.angles.z;
-            vpad.angle.z = -kpad.mplus.angles.y;
+                vpad.angle.x = kpad.mplus.angles.x;
+                vpad.angle.y = kpad.mplus.angles.z;
+                vpad.angle.z = -kpad.mplus.angles.y;
 
-            vpad.direction.x = {kpad.mplus.dirX.x, kpad.mplus.dirX.y, kpad.mplus.dirX.z};
-            vpad.direction.y = {kpad.mplus.dirY.x, kpad.mplus.dirY.y, kpad.mplus.dirY.z};
-            vpad.direction.z = {kpad.mplus.dirZ.x, kpad.mplus.dirZ.y, kpad.mplus.dirZ.z};
+                vpad.direction.x = {kpad.mplus.dirX.x, kpad.mplus.dirX.y, kpad.mplus.dirX.z};
+                vpad.direction.y = {kpad.mplus.dirY.x, kpad.mplus.dirY.y, kpad.mplus.dirY.z};
+                vpad.direction.z = {kpad.mplus.dirZ.x, kpad.mplus.dirZ.y, kpad.mplus.dirZ.z};
+            }
         } else {
             static float sSmoothGyroIrX = 0.0f;
             static float sSmoothGyroIrY = 0.0f;
